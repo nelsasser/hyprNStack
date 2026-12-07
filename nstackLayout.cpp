@@ -10,7 +10,9 @@
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/layout/target/WindowTarget.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/config/shared/parserUtils/ParserUtils.hpp>
 #include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/config/shared/complex/ComplexDataTypes.hpp>
@@ -88,7 +90,7 @@ void CNstackAlgorithm::applyWorkspaceLayoutOptions() {
         try {
             std::string stackstr = wslayoutopts.at("nstack-stacks");
             wsstacks             = std::stol(stackstr);
-        } catch (std::exception& e) { Log::logger->log(Log::ERR, "Nstack layoutopt invalid rule value for nstack-stacks: {}", e.what()); }
+        } catch (std::exception& e) { LOG(Log::ERR, "Nstack layoutopt invalid rule value for nstack-stacks: {}", e.what()); }
     }
     if (wsstacks)
         m_wsData.m_iStackCount = wsstacks;
@@ -97,7 +99,7 @@ void CNstackAlgorithm::applyWorkspaceLayoutOptions() {
     if (wslayoutopts.contains("nstack-mfact")) {
         try {
             wsmfact = std::stof(wslayoutopts.at("nstack-mfact"));
-        } catch (std::exception& e) { Log::logger->log(Log::ERR, "Nstack layoutopt nstack-mfact format error: {}", e.what()); }
+        } catch (std::exception& e) { LOG(Log::ERR, "Nstack layoutopt nstack-mfact format error: {}", e.what()); }
     }
     m_wsData.master_factor = wsmfact;
 
@@ -105,7 +107,7 @@ void CNstackAlgorithm::applyWorkspaceLayoutOptions() {
     if (wslayoutopts.contains("nstack-single_mfact")) {
         try {
             wssmfact = std::stof(wslayoutopts.at("nstack-single_mfact"));
-        } catch (std::exception& e) { Log::logger->log(Log::ERR, "Nstack layoutopt nstack-single_mfact format error: {}", e.what()); }
+        } catch (std::exception& e) { LOG(Log::ERR, "Nstack layoutopt nstack-single_mfact format error: {}", e.what()); }
     }
     m_wsData.single_master_factor = wssmfact;
 
@@ -113,7 +115,7 @@ void CNstackAlgorithm::applyWorkspaceLayoutOptions() {
     if (wslayoutopts.contains("nstack-special_scale_factor")) {
         try {
             wsssfact = std::stof(wslayoutopts.at("nstack-special_scale_factor"));
-        } catch (std::exception& e) { Log::logger->log(Log::ERR, "Nstack layoutopt nstack-special_scale_factor format error: {}", e.what()); }
+        } catch (std::exception& e) { LOG(Log::ERR, "Nstack layoutopt nstack-special_scale_factor format error: {}", e.what()); }
     }
     m_wsData.special_scale_factor = wsssfact;
 
@@ -194,7 +196,7 @@ void CNstackAlgorithm::newTarget(SP<Layout::ITarget> target) {
     // Drag-end deco check removed — handled by CSpace in 0.54.0
 
     bool newWindowIsMaster = false;
-    if (!CENTERFOCUSED && (m_wsData.new_is_master || WINDOWSONWORKSPACE == 1 || (!PWINDOW->m_firstMap && OPENINGON && OPENINGON->isMaster)))
+    if (!CENTERFOCUSED && (m_wsData.new_is_master || WINDOWSONWORKSPACE == 1 || (!(PWINDOW->m_state & Desktop::View::WINDOW_STATE_FIRST_MAP) && OPENINGON && OPENINGON->isMaster)))
         newWindowIsMaster = true;
 
     if (newWindowIsMaster) {
@@ -567,22 +569,13 @@ void CNstackAlgorithm::applyNodeDataToWindow(SNstackNodeData* pNode) {
     if (!target)
         return;
 
-    auto space = m_parent.lock()->space();
-    auto workspace = space->workspace();
-    const auto PMONITOR = workspace->m_monitor.lock();
-    const auto WORKAREA = space->workArea();
-    const auto PWINDOW  = target->window();
+    auto       space     = m_parent.lock()->space();
+    auto       workspace = space->workspace();
+    const auto PMONITOR  = workspace->m_monitor.lock();
+    const auto PWINDOW   = target->window();
 
     if (!PMONITOR || !PWINDOW)
         return;
-
-    // for gaps outer
-    const bool DISPLAYLEFT   = STICKS(pNode->position.x, WORKAREA.x);
-    const bool DISPLAYRIGHT  = STICKS(pNode->position.x + pNode->size.x, WORKAREA.x + WORKAREA.w);
-    const bool DISPLAYTOP    = STICKS(pNode->position.y, WORKAREA.y);
-    const bool DISPLAYBOTTOM = STICKS(pNode->position.y + pNode->size.y, WORKAREA.y + WORKAREA.h);
-
-    const auto WORKSPACERULE = Config::workspaceRuleMgr()->getWorkspaceRuleFor(workspace).value_or(Config::CWorkspaceRule{});
 
     if (Fullscreen::controller()->isFullscreen(PWINDOW) && !pNode->ignoreFullscreenChecks)
         return;
@@ -593,60 +586,22 @@ void CNstackAlgorithm::applyNodeDataToWindow(SNstackNodeData* pNode) {
     // CConfigValue resolves both hyprlang and Lua storage; the raw dataptr is a Hyprlang type only under hyprlang.
     static auto PANIMATE = CConfigValue<Config::INTEGER>("misc:animate_manual_resizes");
 
-    static auto PGAPSINDATA  = CConfigValue<Config::IComplexConfigValue>("general:gaps_in");
-    static auto PGAPSOUTDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_out");
-    auto* const PGAPSIN      = (Config::CCssGapData*)PGAPSINDATA.ptr();
-    auto* const PGAPSOUT     = (Config::CCssGapData*)PGAPSOUTDATA.ptr();
-
-    auto               gapsIn  = WORKSPACERULE.m_gapsIn.value_or(*PGAPSIN);
-    auto               gapsOut = WORKSPACERULE.m_gapsOut.value_or(*PGAPSOUT);
-
     if (!validMapped(PWINDOW)) {
-        Log::logger->log(Log::ERR, "Node {} holding invalid window {}!!", pNode, PWINDOW);
+        LOG(Log::ERR, "Node {:x} holding invalid window {:x}!!", (uintptr_t)pNode, (uintptr_t)PWINDOW.get());
         return;
     }
 
-    // 0.56 removed CWindow::m_position/m_size; the layout target owns the box now, so keep the
-    // node's tile geometry local and let setPositionGlobal() publish it.
-    const auto NODEPOS  = pNode->position;
-    const auto NODESIZE = pNode->size;
+    // Since 0.57 the window target applies gaps_in and the decorations' reserved area itself, and the
+    // space's work area already excludes gaps_out, like for the built-in master and dwindle layouts.
+    // Pass the bare tile box. Applying gaps here as well doubled them, and tiles that don't touch
+    // break directional focus, swap and move, which only look for windows within 2px.
+    CBox wb = {pNode->position, pNode->size};
 
-    if (m_wsData.no_gaps_when_only && !workspace->m_isSpecialWorkspace &&
-        (getNodesCount() == 1 || Fullscreen::controller()->getFullscreenModes(PWINDOW).internal == Fullscreen::FSMODE_MAXIMIZED)) {
-        PWINDOW->updateWindowDecos();
-        const auto RESERVED = PWINDOW->getFullWindowReservedArea();
+    if (workspace->type() == Workspace::eWorkspaceType::SPECIAL)
+        wb = {pNode->position + (pNode->size - pNode->size * m_wsData.special_scale_factor) / 2.f, pNode->size * m_wsData.special_scale_factor};
 
-        target->setPositionGlobal(CBox{NODEPOS + RESERVED.topLeft, NODESIZE - (RESERVED.topLeft + RESERVED.bottomRight)});
-
-        if (m_forceWarps && !*PANIMATE)
-            target->warpPositionSize();
-
-        return;
-    }
-
-    auto       calcPos  = NODEPOS;
-    auto       calcSize = NODESIZE;
-
-    const auto OFFSETTOPLEFT = Vector2D((double)(DISPLAYLEFT ? gapsOut.m_left : gapsIn.m_left), (double)(DISPLAYTOP ? gapsOut.m_top : gapsIn.m_top));
-
-    const auto OFFSETBOTTOMRIGHT = Vector2D((double)(DISPLAYRIGHT ? gapsOut.m_right : gapsIn.m_right), (double)(DISPLAYBOTTOM ? gapsOut.m_bottom : gapsIn.m_bottom));
-
-    calcPos  = calcPos + OFFSETTOPLEFT;
-    calcSize = calcSize - OFFSETTOPLEFT - OFFSETBOTTOMRIGHT;
-
-    const auto RESERVED = PWINDOW->getFullWindowReservedArea();
-    calcPos             = calcPos + RESERVED.topLeft;
-    calcSize            = calcSize - (RESERVED.topLeft + RESERVED.bottomRight);
-
-    if (workspace->m_isSpecialWorkspace) {
-        CBox wb = {calcPos + (calcSize - calcSize * m_wsData.special_scale_factor) / 2.f, calcSize * m_wsData.special_scale_factor};
-        wb.round();
-        target->setPositionGlobal(wb);
-    } else {
-        CBox wb = {calcPos, calcSize};
-        wb.round();
-        target->setPositionGlobal(wb);
-    }
+    wb.round();
+    target->setPositionGlobal(wb);
 
     if (m_forceWarps && !*PANIMATE) {
         g_pHyprRenderer->damageWindow(PWINDOW);
@@ -654,7 +609,7 @@ void CNstackAlgorithm::applyNodeDataToWindow(SNstackNodeData* pNode) {
         g_pHyprRenderer->damageWindow(PWINDOW);
     }
 
-    PWINDOW->updateWindowDecos();
+    PWINDOW->presentation().updateDecorations();
 }
 
 void CNstackAlgorithm::layoutStackDwindle(std::vector<SNstackNodeData*>& windows, PHLMONITOR monitor, int orientation, Vector2D stackPos, float stackWidth, float stackNodeSizeLeft) {
@@ -1002,7 +957,7 @@ Config::ErrorResult CNstackAlgorithm::layoutMsg(const std::string_view& sv) {
     Hyprutils::String::CVarList2 vars(std::string(sv), 0, ' ');
 
     if (vars.size() < 1 || vars[0].empty()) {
-        Log::logger->log(Log::ERR, "layoutmsg called without params");
+        LOG(Log::ERR, "layoutmsg called without params");
         return {};
     }
 
@@ -1319,7 +1274,7 @@ void CNstackAlgorithm::moveTargetInDirection(SP<Layout::ITarget> t, Math::eDirec
     if (!target2)
         return;
 
-    PWINDOW->setAnimationsToMove();
+    PWINDOW->presentation().setAnimationsToMove();
 
     // Check if target2 is in this workspace (same algorithm instance)
     if (getNodeFromTarget(target2)) {
